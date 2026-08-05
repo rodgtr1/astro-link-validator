@@ -38,6 +38,15 @@ export interface LinkValidatorOptions {
    * Common formats: '_redirects' (Netlify), 'vercel.json', 'netlify.toml'
    */
   redirectsFile?: string;
+
+  /**
+   * The site's base path (Astro's `base` config). Astro prefixes generated
+   * URLs with it while the output files stay at the root of the build
+   * directory, so the prefix is stripped before resolving links to files.
+   * The Astro integration reads this from the Astro config automatically;
+   * set it only when calling `checkLinks` directly.
+   */
+  base?: string;
 }
 
 export interface Link {

@@ -152,6 +152,39 @@ function matchesIncludePattern(relativePath: string, pattern: string): boolean {
 }
 
 /**
+ * Normalize a base path (Astro's `base` config) to `/prefix` form.
+ * Returns '' when there is nothing to strip ('' or '/').
+ */
+function normalizeBase(base?: string): string {
+  let normalized = (base ?? '').trim();
+  if (normalized === '' || normalized === '/') {
+    return '';
+  }
+  if (!normalized.startsWith('/')) {
+    normalized = '/' + normalized;
+  }
+  return normalized.replace(/\/+$/, '');
+}
+
+/**
+ * Strip the base prefix from a root-relative href. A href outside the base
+ * is returned unchanged and will be reported broken, since it would not
+ * resolve on the deployed site either.
+ */
+function stripBase(href: string, base: string): string {
+  if (!base) {
+    return href;
+  }
+  if (href === base) {
+    return '/';
+  }
+  if (href.startsWith(base + '/')) {
+    return href.slice(base.length);
+  }
+  return href;
+}
+
+/**
  * Validate that a resolved path is within the build directory
  * Prevents path traversal attacks
  */
@@ -165,7 +198,7 @@ function validatePath(filePath: string, buildDir: string): boolean {
  * Check if an internal link/asset exists in the build directory
  * Also follows redirects to avoid false positives for redirected URLs
  */
-async function checkInternalLink(link: Link, buildDir: string, redirects: RedirectRule[]): Promise<BrokenLink | null> {
+async function checkInternalLink(link: Link, buildDir: string, redirects: RedirectRule[], base: string): Promise<BrokenLink | null> {
   const { href } = link;
 
   // Skip external URLs - they should be handled by checkExternalLink
@@ -180,6 +213,22 @@ async function checkInternalLink(link: Link, buildDir: string, redirects: Redire
 
   // Remove hash fragments and query parameters for file checking
   let cleanHref = href.split('#')[0].split('?')[0];
+
+  // Root-relative links carry the site's base prefix, but the build output
+  // does not — strip it before matching redirects or files. A root-relative
+  // link without the prefix would 404 on the deployed site even when a
+  // matching file exists in the build output, so report it.
+  if (cleanHref.startsWith('/')) {
+    const stripped = stripBase(cleanHref, base);
+    if (base && stripped === cleanHref) {
+      return {
+        ...link,
+        error: `Root-relative link does not start with the base path '${base}'`,
+        reason: 'invalid'
+      };
+    }
+    cleanHref = stripped;
+  }
 
   // Follow any redirect rules before touching the file system. Rules can chain
   // (and can cycle), so cap how many hops we take.
@@ -207,7 +256,7 @@ async function checkInternalLink(link: Link, buildDir: string, redirects: Redire
         return null;
       }
 
-      cleanHref = redirectTarget.split('#')[0].split('?')[0];
+      cleanHref = stripBase(redirectTarget, base).split('#')[0].split('?')[0];
     }
   }
 
@@ -362,6 +411,7 @@ async function checkLinksInFile(
     checkExternal: boolean;
     exclude: string[];
     externalTimeout: number;
+    base: string;
   }
 ): Promise<{ links: Link[], brokenLinks: BrokenLink[] }> {
   const html = await fs.readFile(filePath, 'utf-8');
@@ -383,7 +433,7 @@ async function checkLinksInFile(
           return await checkExternalLink(link, options.externalTimeout);
         }
       } else if (link.type === 'internal' || link.type === 'asset') {
-        return await checkInternalLink(link, buildDir, redirects);
+        return await checkInternalLink(link, buildDir, redirects, options.base);
       }
       return null;
     });
@@ -410,8 +460,11 @@ export async function checkLinks(
     externalTimeout: 5000,
     verbose: false,
     redirectsFile: undefined as string | undefined,
+    base: undefined as string | undefined,
     ...options
   };
+
+  const checkOptions = { ...resolvedOptions, base: normalizeBase(resolvedOptions.base) };
 
   const buildDirPath = typeof buildDir === 'string' ? buildDir : fileURLToPath(buildDir);
 
@@ -437,7 +490,7 @@ export async function checkLinks(
     const batch = htmlFiles.slice(i, i + FILE_BATCH_SIZE);
     const batchPromises = batch.map(async (filePath) => {
       try {
-        const fileResult = await checkLinksInFile(filePath, buildDirPath, redirects, resolvedOptions);
+        const fileResult = await checkLinksInFile(filePath, buildDirPath, redirects, checkOptions);
         return {
           success: true as const,
           filePath,

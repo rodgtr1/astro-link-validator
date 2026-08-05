@@ -1,0 +1,3 @@
+# Targets may be written with or without the base prefix
+/old-page /about/ 301
+/old-base-page /docs/about/ 301
