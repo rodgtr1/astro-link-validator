@@ -9,15 +9,20 @@ import pc from 'picocolors';
  * Creates the Astro Link Validator integration
  */
 export default function linkValidator(options: LinkValidatorOptions = {}): AstroIntegration {
+  let base: string | undefined;
+
   return {
     name: 'astro-link-validator',
     hooks: {
+      'astro:config:done': ({ config }) => {
+        base = config.base;
+      },
       'astro:build:done': async ({ dir, logger }) => {
         logger.info('🔗 Validating links...');
         
         try {
           const buildDir = fileURLToPath(dir);
-          const result = await checkLinks(buildDir, options);
+          const result = await checkLinks(buildDir, { base, ...options });
           
           // Log summary
           logger.info(`✅ Checked ${result.totalLinks} links across ${result.checkedFiles.length} files`);

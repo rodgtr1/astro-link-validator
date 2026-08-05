@@ -105,6 +105,7 @@ Build failed: Found 2 broken links
 | `externalTimeout` | `number` | `5000` | Timeout in milliseconds for external link requests | Slow networks, comprehensive external checking |
 | `verbose` | `boolean` | `false` | Show detailed logging information | Debugging, development, progress monitoring |
 | `redirectsFile` | `string` | `undefined` | Path to redirects file (e.g., '_redirects', 'vercel.json') | Netlify/Cloudflare/Vercel deployments with redirects |
+| `base` | `string` | Astro's `base` config | Base path prefix stripped from root-relative links | Only when calling `checkLinks` directly — the integration reads it from your Astro config |
 
 ### Pattern Matching
 
@@ -191,6 +192,19 @@ export default defineConfig({
 });
 ```
 
+
+### Sites Deployed to a Subpath (`base`)
+
+If your `astro.config.mjs` sets [`base`](https://docs.astro.build/en/reference/configuration-reference/#base) (e.g. for GitHub Pages), the integration picks it up automatically — no extra configuration needed:
+
+```javascript
+export default defineConfig({
+  base: '/docs',
+  integrations: [linkValidator()]
+});
+```
+
+Astro prefixes generated URLs with the base (`/docs/about/`) while the output files stay at the root of `dist/`. The validator strips the prefix before resolving links to files. A root-relative link that omits the prefix (e.g. a hardcoded `/about/`) is reported as broken, because it would 404 on the deployed site. If such a link is intentional — say it points at another app on the same domain — add it to `exclude`.
 
 ### Redirects Support
 
