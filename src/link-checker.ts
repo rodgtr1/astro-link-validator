@@ -1,4 +1,4 @@
-import { promises as fs, existsSync } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import { join, resolve, dirname, relative, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { load } from 'cheerio';
@@ -23,7 +23,7 @@ export function extractLinksFromHtml(html: string, sourceFile: string): Link[] {
     const href = $(element).attr('href');
     const text = $(element).text().trim() || $(element).attr('title') || href || '';
 
-    if (href && !href.startsWith('javascript:') && !href.startsWith('mailto:') && !href.startsWith('tel:')) {
+    if (href && !hasNonHttpScheme(href)) {
       links.push({
         href,
         text,
@@ -70,6 +70,16 @@ export function extractLinksFromHtml(html: string, sourceFile: string): Link[] {
 }
 
 /**
+ * True for hrefs with a URL scheme other than http(s), such as mailto:, tel:,
+ * sms:, javascript: or data:. These cannot be resolved to a file or fetched.
+ * A single-letter "scheme" is left alone so Windows-style paths aren't caught.
+ */
+function hasNonHttpScheme(href: string): boolean {
+  const match = /^([a-z][a-z0-9+.-]+):/i.exec(href.trim());
+  return match !== null && !/^https?$/i.test(match[1]);
+}
+
+/**
  * Categorize a link based on its href
  */
 function categorizeLink(href: string): 'internal' | 'external' | 'asset' | 'anchor' {
@@ -100,10 +110,30 @@ function categorizeLink(href: string): 'internal' | 'external' | 'asset' | 'anch
  * Parse srcset attribute to extract individual URLs
  */
 function parseSrcset(srcset: string): string[] {
-  return srcset
-    .split(',')
-    .map(s => s.trim().split(/\s+/)[0])
-    .filter(Boolean);
+  // Follows the HTML spec's candidate parsing: the URL is a run of
+  // non-whitespace characters (commas inside it are part of the URL, e.g.
+  // Cloudinary's w_400,h_300), trailing commas end the URL, and the
+  // descriptors run until the next comma.
+  const urls: string[] = [];
+  let i = 0;
+
+  while (i < srcset.length) {
+    while (i < srcset.length && /[\s,]/.test(srcset[i])) i++;
+    if (i >= srcset.length) break;
+
+    let url = '';
+    while (i < srcset.length && !/\s/.test(srcset[i])) url += srcset[i++];
+
+    if (url.endsWith(',')) {
+      url = url.replace(/,+$/, '');
+    } else {
+      while (i < srcset.length && srcset[i] !== ',') i++;
+    }
+
+    if (url) urls.push(url);
+  }
+
+  return urls;
 }
 
 /**
@@ -191,7 +221,15 @@ function stripBase(href: string, base: string): string {
 function validatePath(filePath: string, buildDir: string): boolean {
   const resolved = resolve(filePath);
   const basePath = resolve(buildDir);
-  return resolved.startsWith(basePath);
+  return resolved === basePath || resolved.startsWith(basePath + sep);
+}
+
+async function isFile(path: string): Promise<boolean> {
+  try {
+    return (await fs.stat(path)).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -260,6 +298,18 @@ async function checkInternalLink(link: Link, buildDir: string, redirects: Redire
     }
   }
 
+  // Hrefs are percent-encoded (Astro encodes non-ASCII and space slugs), but
+  // the files on disk use the decoded names.
+  try {
+    cleanHref = decodeURI(cleanHref);
+  } catch {
+    return {
+      ...link,
+      error: 'Malformed percent-encoding in URL',
+      reason: 'invalid'
+    };
+  }
+
   // Convert to file system path
   let filePath: string;
 
@@ -284,32 +334,15 @@ async function checkInternalLink(link: Link, buildDir: string, redirects: Redire
     };
   }
 
-  // Check if file exists
-  if (existsSync(filePath)) {
-    return null; // File exists, link is valid
+  // A directory only resolves when it has an index.html; a plain file
+  // resolves as-is. existsSync alone would accept any directory.
+  if (await isFile(filePath) || await isFile(join(filePath, 'index.html'))) {
+    return null;
   }
 
-  // For HTML files, try with .html extension and index.html
-  if (!extname(filePath)) {
-    // Try with .html extension
-    if (existsSync(filePath + '.html')) {
-      return null;
-    }
-
-    // Try as directory with index.html
-    if (existsSync(join(filePath, 'index.html'))) {
-      return null;
-    }
-  }
-
-  // For directories, try index.html
-  try {
-    const stats = await fs.stat(filePath);
-    if (stats.isDirectory() && existsSync(join(filePath, 'index.html'))) {
-      return null;
-    }
-  } catch {
-    // File doesn't exist, continue to error return
+  // Extensionless page links can also map to page.html (build.format 'file')
+  if (!extname(filePath) && await isFile(filePath + '.html')) {
+    return null;
   }
 
   return {
@@ -327,7 +360,11 @@ async function checkExternalLink(link: Link, timeout: number = 5000): Promise<Br
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
-    const response = await fetch(link.href, {
+    // fetch() cannot parse protocol-relative URLs; browsers would use the
+    // page's scheme, and a deployed site is served over https.
+    const url = link.href.startsWith('//') ? 'https:' + link.href : link.href;
+
+    const response = await fetch(url, {
       method: 'HEAD',
       signal: controller.signal,
       headers: {
